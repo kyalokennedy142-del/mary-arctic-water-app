@@ -5,6 +5,14 @@ import { debugRLS, debugRLSError, debugSupabase, startTiming, endTiming, addTimi
 import { toast } from 'sonner'   
 
 const DataContext = createContext(null)
+const createStockUpdateError = (message) => Object.assign(new Error(message), { name: 'StockUpdateError' })
+const notifyStockMutationError = (errorMessage) => (error, isUnexpected = false) => {
+  if (!isUnexpected && (error.code === '42501' || error.status === 403)) {
+    toast.error('Access denied. Please contact admin.')
+    return
+  }
+  toast.error(`${isUnexpected ? 'Unexpected error' : errorMessage}: ${error.message}`)
+}
 
 export const useData = () => {
   const context = useContext(DataContext)
@@ -188,6 +196,62 @@ export function DataProvider({ children }) {
     return data
   }, [safeFetch])
 
+  // Permanently deleting stock is disabled until production FK and RLS rules are verified.
+  const deleteStock = useCallback(async (itemId) => {
+    if (!itemId) throw new Error('Invalid stock ID')
+    throw new Error('Permanent stock deletion is disabled until production foreign-key and RLS rules are verified')
+  }, [])
+
+  const archiveStock = useCallback(async (itemId) => {
+    if (!itemId) throw new Error('Invalid stock ID')
+    let data
+    let queryError
+    try {
+      const result = await supabase.from('stock')
+        .update({ is_active: false, updated_at: new Date().toISOString() })
+        .eq('id', itemId).eq('is_active', true).select('id, is_active').maybeSingle()
+      data = result.data
+      queryError = result.error
+    } catch (error) {
+      notifyStockMutationError('Failed to archive stock')(error, true)
+      throw error
+    }
+    if (queryError) {
+      notifyStockMutationError('Failed to archive stock')(queryError)
+      throw queryError
+    }
+    if (!data?.id) {
+      throw createStockUpdateError('No matching active stock row was updated. It may have changed state or may not be accessible; refresh and try again.')
+    }
+    if (data.is_active !== false) throw createStockUpdateError('Archive update returned an unexpected stock status.')
+    return data
+  }, [])
+
+  const restoreStock = useCallback(async (itemId) => {
+    if (!itemId) throw new Error('Invalid stock ID')
+    let data
+    let queryError
+    try {
+      const result = await supabase.from('stock')
+        .update({ is_active: true, updated_at: new Date().toISOString() })
+        .eq('id', itemId).eq('is_active', false).select('id, is_active').maybeSingle()
+      data = result.data
+      queryError = result.error
+    } catch (error) {
+      notifyStockMutationError('Failed to restore stock')(error, true)
+      throw error
+    }
+    if (queryError) {
+      notifyStockMutationError('Failed to restore stock')(queryError)
+      throw queryError
+    }
+    if (!data?.id) {
+      throw createStockUpdateError('No matching archived stock row was updated. It may have changed state or may not be accessible; refresh and try again.')
+    }
+    if (data.is_active !== true) throw createStockUpdateError('Restore update returned an unexpected stock status.')
+    return data
+  }, [])
+
   const reduceStock = useCallback(async (id, quantitySold) => {
     const { data: current } = await safeFetch(
       supabase.from('stock').select('quantity').eq('id', id).single(),
@@ -354,7 +418,7 @@ export function DataProvider({ children }) {
     loading: globalLoading,
     error: globalError,
     getCustomers, createCustomer, updateCustomer, archiveCustomer, restoreCustomer, deleteCustomer,
-    getStock, createStock, updateStock, reduceStock,
+    getStock, createStock, updateStock, deleteStock, archiveStock, restoreStock, reduceStock,
     getSales, createSale, updateSale, archiveSale, restoreSale, deleteSale,
     loadAllData,
     subscribeToSales 

@@ -26,6 +26,12 @@ import { toast } from "sonner"
 import { useSanitize } from '@/hooks/useSanitize'
 import { logSecurityEvent, SECURITY_EVENTS } from '@/lib/securityLogger'
 
+const getStockView = (item) => {
+  if (item.is_active === true) return 'active'
+  if (item.is_active === false) return 'archived'
+  return 'review'
+}
+
 export default function Stock() {
   const [stock, setStock] = useState([])
   const [loading, setLoading] = useState(true)
@@ -33,7 +39,8 @@ export default function Stock() {
   const [addingNew, setAddingNew] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [archiveConfirm, setArchiveConfirm] = useState(null)
-  const [showArchived, setShowArchived] = useState(false)
+  const [restoreConfirm, setRestoreConfirm] = useState(null)
+  const [stockView, setStockView] = useState('active')
   const [showOverview, setShowOverview] = useState(false)
   const [showEditModal, setShowEditModal] = useState(false)
   
@@ -46,7 +53,7 @@ export default function Stock() {
   const [sortColumn, setSortColumn] = useState('product_name')
   const [sortDirection, setSortDirection] = useState('asc')
 
-  const { getStock, createStock, updateStock, deleteStock } = useData()
+  const { getStock, createStock, updateStock, deleteStock, archiveStock, restoreStock } = useData()
 
   // ✅ ADD: Sanitization hook
   // eslint-disable-next-line no-unused-vars
@@ -97,7 +104,9 @@ export default function Stock() {
       selling_price: parseFloat(formData.selling_price) || 0,
       cost_price: parseFloat(formData.cost_price) || 0,
       reorder_level: parseInt(formData.reorder_level) || 10,
-      is_active: formData.is_active !== false
+      // Stock status is controlled only by the explicit archive/restore actions.
+      // Do not include it in ordinary edits, which could overwrite a concurrent status change.
+      is_active: editingItem ? undefined : formData.is_active
     }
     
     try {
@@ -163,7 +172,7 @@ export default function Stock() {
   // ✅ NEW: Handle archive with security logging
   const handleArchive = useCallback(async (item) => {
     try {
-      await updateStock(item.id, { is_active: false })
+      await archiveStock(item.id)
       
       // ✅ Log security event
       await logSecurityEvent(SECURITY_EVENTS.DATA_UPDATE, {
@@ -178,9 +187,24 @@ export default function Stock() {
       setArchiveConfirm(null)
     } catch (err) {
       console.error('Archive stock error:', err)
-      toast.error('Failed to archive product')
+      if (err.name === 'StockUpdateError') toast.error(err.message)
     }
-  }, [updateStock, loadStock])
+  }, [archiveStock, loadStock])
+
+  const handleRestore = useCallback(async (item) => {
+    try {
+      await restoreStock(item.id)
+      await logSecurityEvent(SECURITY_EVENTS.DATA_UPDATE, {
+        table: 'stock', recordId: item.id, product: item.product_name, action: 'restored'
+      })
+      await loadStock()
+      toast.success('Product restored')
+      setRestoreConfirm(null)
+    } catch (err) {
+      console.error('Restore stock error:', err)
+      if (err.name === 'StockUpdateError') toast.error(err.message)
+    }
+  }, [restoreStock, loadStock])
 
   // Handle sort
   const handleSort = useCallback((column) => {
@@ -195,6 +219,7 @@ export default function Stock() {
   // Filter and sort stock
   const filteredStock = useCallback(() => {
     let filtered = stock.filter(item => {
+      if (getStockView(item) !== stockView) return false
       const matchesSearch = 
         item.product_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         item.category?.toLowerCase().includes(searchTerm.toLowerCase())
@@ -237,15 +262,16 @@ export default function Stock() {
     })
 
     return filtered
-  }, [stock, searchTerm, categoryFilter, stockFilter, sortColumn, sortDirection])
+  }, [stock, stockView, searchTerm, categoryFilter, stockFilter, sortColumn, sortDirection])
 
   // Stock stats
+  const activeStock = stock.filter(item => item.is_active === true)
   const stockStats = {
-    total: stock.length,
-    healthy: stock.filter(item => getStockStatus(item.quantity) === 'healthy').length,
-    low: stock.filter(item => getStockStatus(item.quantity) === 'low').length,
-    critical: stock.filter(item => getStockStatus(item.quantity) === 'critical').length,
-    totalValue: stock.reduce((sum, item) => sum + (item.quantity * item.selling_price), 0)
+    total: activeStock.length,
+    healthy: activeStock.filter(item => getStockStatus(item.quantity) === 'healthy').length,
+    low: activeStock.filter(item => getStockStatus(item.quantity) === 'low').length,
+    critical: activeStock.filter(item => getStockStatus(item.quantity) === 'critical').length,
+    totalValue: activeStock.reduce((sum, item) => sum + (item.quantity * item.selling_price), 0)
   }
 
   // Format KES
@@ -311,7 +337,7 @@ export default function Stock() {
       {/* Stock Stats Overview */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
         <div className="card hover-lift-subtle">
-          <div className="text-sm text-muted-foreground mb-1">Total Products</div>
+          <div className="text-sm text-muted-foreground mb-1">Active Products</div>
           <div className="text-2xl font-bold text-foreground">{stockStats.total}</div>
         </div>
         <div className="card hover-lift-subtle">
@@ -353,11 +379,13 @@ export default function Stock() {
               <Package className="w-5 h-5 text-primary" />
               Product Overview
             </h2>
-            <span className="text-sm text-muted-foreground">{stock.length} products</span>
+            <span className="text-sm text-muted-foreground">
+              {stock.filter(item => getStockView(item) === stockView).length} products
+            </span>
           </div>
           
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {stock.map((item) => {
+            {stock.filter(item => getStockView(item) === stockView).map((item) => {
               const status = getStockStatus(item.quantity)
               const statusConfig = {
                 healthy: { class: 'bg-green-100 text-green-700', icon: '🟢' },
@@ -371,6 +399,9 @@ export default function Stock() {
                   <div className="flex items-start justify-between mb-2">
                     <div className="flex-1 min-w-0">
                       <div className="font-medium text-sm truncate">{item.product_name}</div>
+                      {getStockView(item) === 'review' && (
+                        <span className="text-xs font-medium text-amber-700">Inactive — needs review (is_active is NULL)</span>
+                      )}
                       <div className="text-xs text-muted-foreground truncate">{item.category?.replace(/-/g, ' ')}</div>
                     </div>
                     <span className={`text-xs px-2 py-0.5 rounded-full ${statusClass}`}>
@@ -468,7 +499,7 @@ export default function Stock() {
             <span className="text-sm text-muted-foreground">({stockStats.critical} items need immediate restock)</span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {stock.filter(item => getStockStatus(item.quantity) === 'critical').slice(0, 6).map(item => (
+            {activeStock.filter(item => getStockStatus(item.quantity) === 'critical').slice(0, 6).map(item => (
               <div key={item.id} className="rounded-xl p-3 bg-red-50 border border-red-200 hover-lift-subtle">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-foreground">{item.product_name}</span>
@@ -539,10 +570,21 @@ export default function Stock() {
 
       {/* Stock Table */}
       <div className="card">
-        <div className="flex items-center justify-between mb-4">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
           <h2 className="text-lg font-semibold">
-            All Products ({filteredStock().length})
+            {stockView === 'active' ? 'Active Products' : stockView === 'archived' ? 'Archived Products' : 'Inactive — Needs Review'} ({filteredStock().length})
           </h2>
+          <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+            <Button className="shrink-0" variant={stockView === 'active' ? 'default' : 'outline'} size="sm" onClick={() => setStockView('active')}>
+              Active ({stock.filter(item => item.is_active === true).length})
+            </Button>
+            <Button className="shrink-0" variant={stockView === 'archived' ? 'default' : 'outline'} size="sm" onClick={() => setStockView('archived')}>
+              Archived ({stock.filter(item => item.is_active === false).length})
+            </Button>
+            <Button className="shrink-0" variant={stockView === 'review' ? 'default' : 'outline'} size="sm" onClick={() => setStockView('review')}>
+              Needs review ({stock.filter(item => item.is_active === null || item.is_active === undefined).length})
+            </Button>
+          </div>
         </div>
         
         {loading && (
@@ -604,7 +646,12 @@ export default function Stock() {
               <tbody>
                 {filteredStock().map((item) => (
                   <tr key={item.id} className="border-b border-border/10 hover:bg-primary/5 transition-colors group">
-                    <td className="py-4 px-4"><div className="font-medium text-foreground">{item.product_name}</div></td>
+                    <td className="py-4 px-4">
+                      <div className="font-medium text-foreground">{item.product_name}</div>
+                      {getStockView(item) === 'review' && (
+                        <span className="text-xs font-medium text-amber-700">Inactive — needs review (is_active is NULL)</span>
+                      )}
+                    </td>
                     <td className="py-4 px-4"><span className="text-sm text-muted-foreground">{item.category?.replace(/-/g, ' ').toUpperCase() || '—'}</span></td>
                     <td className="py-4 px-4 text-right"><div className="font-mono font-medium text-foreground">{item.quantity}</div><div className="text-xs text-muted-foreground">units</div></td>
                     <td className="py-4 px-4 text-right"><div className="font-mono font-semibold text-primary">{formatKES(item.selling_price)}</div></td>
@@ -614,10 +661,20 @@ export default function Stock() {
                         <Button size="sm" variant="ghost" className="h-8 w-8 p-0 hover:bg-primary/10 hover:text-primary hover-lift-subtle" onClick={() => openEditModal(item)}>
                           <Pencil className="w-4 h-4" />
                         </Button>
-                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 hover:bg-warning/10 hover:text-warning hover-lift-subtle" onClick={() => setArchiveConfirm(item)}>
-                          <Archive className="w-4 h-4" />
-                        </Button>
-                        <Button size="sm" variant="ghost" className="h-8 w-8 p-0 hover:bg-destructive/10 hover:text-destructive hover-lift-subtle" onClick={() => setDeleteConfirm(item)}>
+                        {item.is_active === false ? (
+                          <Button size="sm" variant="ghost" className="h-8 w-8 p-0 hover:bg-primary/10 hover:text-primary" onClick={() => setRestoreConfirm(item)} title="Restore product">
+                            <RotateCcw className="w-4 h-4" />
+                          </Button>
+                        ) : item.is_active === true ? (
+                          <Button size="sm" variant="ghost" className="h-8 w-8 p-0 hover:bg-warning/10 hover:text-warning hover-lift-subtle" onClick={() => setArchiveConfirm(item)} title="Archive product">
+                            <Archive className="w-4 h-4" />
+                          </Button>
+                        ) : (
+                          <Button size="sm" variant="ghost" disabled title="Inactive — needs review; NULL is_active cannot be archived or restored here">
+                            <AlertTriangle className="w-4 h-4" />
+                          </Button>
+                        )}
+                        <Button size="sm" variant="ghost" disabled title="Permanent deletion disabled pending production FK and RLS verification" className="h-8 w-8 p-0 opacity-40 cursor-not-allowed">
                           <Trash2 className="w-4 h-4" />
                         </Button>
                       </div>
@@ -651,7 +708,24 @@ export default function Stock() {
         </div>
       )}
 
-      {/* Delete Confirmation Dialog */}
+      {/* Restore Confirmation Dialog */}
+      {restoreConfirm && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 animate-fade-in">
+          <div className="card max-w-md w-full shadow-xl">
+            <div className="flex items-center gap-3 mb-4">
+              <RotateCcw className="w-5 h-5 text-primary" />
+              <h3 className="text-lg font-semibold">Restore Product?</h3>
+            </div>
+            <p className="text-muted-foreground mb-6">Restore <strong>{restoreConfirm.product_name}</strong> to active inventory?</p>
+            <div className="flex gap-3 justify-end">
+              <Button variant="outline" onClick={() => setRestoreConfirm(null)}>Cancel</Button>
+              <Button onClick={() => handleRestore(restoreConfirm)}>Restore</Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete is intentionally disabled until production constraints are verified. */}
       {deleteConfirm && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4 animate-fade-in">
           <div className="card max-w-md w-full shadow-xl">
@@ -684,7 +758,7 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
     selling_price: editingItem?.selling_price?.toString() || '',
     cost_price: editingItem?.cost_price?.toString() || '',
     reorder_level: editingItem?.reorder_level?.toString() || '10',
-    is_active: true
+    is_active: editingItem ? editingItem.is_active : true
   })
   const [errors, setErrors] = useState({})
   const [isSubmitting, setIsSubmitting] = useState(false)
