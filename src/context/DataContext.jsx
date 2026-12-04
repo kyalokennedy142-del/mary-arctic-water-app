@@ -3,6 +3,7 @@ import { createContext, useContext, useState, useCallback } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 import { debugRLS, debugRLSError, debugSupabase, startTiming, endTiming, addTimingEvent } from '@/lib/debug'
 import { toast } from 'sonner'   
+import { insertStockRecord } from '@/lib/stockInsert'
 
 const DataContext = createContext(null)
 const createStockUpdateError = (message) => Object.assign(new Error(message), { name: 'StockUpdateError' })
@@ -161,21 +162,41 @@ export function DataProvider({ children }) {
   }, [safeFetch])
 
   const createStock = useCallback(async (stockData) => {
-    const stockToInsert = {
-      ...sanitizeForDatabase(stockData),
-      quantity: parseInt(stockData.quantity) || 0,
-      selling_price: parseFloat(stockData.selling_price) || 0,
-      cost_price: parseFloat(stockData.cost_price) || 0,
-      reorder_level: parseInt(stockData.reorder_level) || 10,
-      is_active: stockData.is_active !== false
+    const errorMessage = 'Failed to add stock'
+    const queryKey = `safeFetch-${Math.random().toString(36).substring(7)}`
+    startTiming(queryKey)
+    addTimingEvent(queryKey, 'safeFetch-start')
+
+    try {
+      const sanitizedStockData = sanitizeForDatabase(stockData)
+      const stockToInsert = {
+        product_name: sanitizedStockData.product_name,
+        category: sanitizedStockData.category,
+        quantity: stockData.quantity,
+        selling_price: stockData.selling_price,
+        cost_price: stockData.cost_price,
+        reorder_level: stockData.reorder_level,
+        is_active: stockData.is_active !== false
+      }
+      const data = await insertStockRecord(supabase, stockToInsert, {
+        onQueryComplete: () => addTimingEvent(queryKey, 'query-complete')
+      })
+      debugSupabase(`✅ ${errorMessage} - success`)
+      return data
+    } catch (error) {
+      const isAccessError = error?.code === '42501' || error?.status === 403
+      if (isAccessError) {
+        debugRLSError(error, errorMessage)
+        debugRLS(`🔐 RLS violation on: ${errorMessage}`, { code: error.code, status: error.status })
+      } else {
+        const errorType = error?.code || error?.status ? 'Query error' : 'Unexpected error'
+        debugSupabase(`❌ ${errorType} on ${errorMessage}:`, error)
+      }
+      throw error
+    } finally {
+      endTiming(queryKey)
     }
-    const { data, error } = await safeFetch(
-      supabase.from('stock').insert([stockToInsert]).select().single(),
-      'Failed to add stock'
-    )
-    if (!error) toast.success('Stock added!')
-    return data
-  }, [safeFetch])
+  }, [sanitizeForDatabase])
 
   const updateStock = useCallback(async (id, stockData) => {
     if (!id) throw new Error('Invalid stock ID')

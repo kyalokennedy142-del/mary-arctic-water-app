@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useData } from "@/context/DataContext"
 import { toast } from "sonner"
+import { getStockInsertErrorMessage } from '@/lib/stockInsert'
 
 // ✅ ADD: Security utilities for sanitization
 import { useSanitize } from '@/hooks/useSanitize'
@@ -95,15 +96,13 @@ export default function Stock() {
     const sanitizedData = {
       ...sanitizeForm({
         product_name: formData.product_name,
-        category: formData.category,
-        description: formData.description,
-        supplier: formData.supplier
+        category: formData.category
       }),
       // ✅ Keep numeric fields as numbers (don't sanitize numbers)
-      quantity: parseInt(formData.quantity) || 0,
-      selling_price: parseFloat(formData.selling_price) || 0,
-      cost_price: parseFloat(formData.cost_price) || 0,
-      reorder_level: parseInt(formData.reorder_level) || 10,
+      quantity: formData.quantity,
+      selling_price: formData.selling_price,
+      cost_price: formData.cost_price,
+      reorder_level: formData.reorder_level,
       // Stock status is controlled only by the explicit archive/restore actions.
       // Do not include it in ordinary edits, which could overwrite a concurrent status change.
       is_active: editingItem ? undefined : formData.is_active
@@ -128,6 +127,7 @@ export default function Stock() {
       } else {
         // ✅ Create new stock with sanitized data
         const newStock = await createStock(sanitizedData)
+        if (!newStock?.id) throw new Error('Stock insert returned no record')
         
         // ✅ Log security event
         await logSecurityEvent(SECURITY_EVENTS.DATA_CREATE, {
@@ -143,7 +143,7 @@ export default function Stock() {
       return true
     } catch (err) {
       console.error('Save stock error:', err)
-      toast.error('Failed to save product')
+      toast.error(editingItem ? 'Failed to save product' : getStockInsertErrorMessage(err))
       return false
     }
   }, [editingItem, createStock, updateStock, loadStock, sanitizeForm])
@@ -775,26 +775,63 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
   const handleSubmit = async (e) => {
     e.preventDefault()
     const newErrors = {}
-    if (!form.product_name) newErrors.product_name = 'Product name is required'
-    if (!form.category) newErrors.category = 'Category is required'
-    if (!form.quantity || parseInt(form.quantity) < 0) newErrors.quantity = 'Valid quantity required'
-    if (!form.selling_price || parseFloat(form.selling_price) <= 0) newErrors.selling_price = 'Valid price required'
-    
+
+    const quantity = Number(form.quantity)
+    const sellingPrice = Number(form.selling_price)
+    const costPrice = form.cost_price.trim() === '' ? 0 : Number(form.cost_price)
+    const reorderLevel = form.reorder_level.trim() === '' ? 10 : Number(form.reorder_level)
+
+    if (!form.product_name.trim()) {
+      newErrors.product_name = 'Product name is required'
+    }
+
+    if (!form.category) {
+      newErrors.category = 'Category is required'
+    }
+
+    if (form.quantity.trim() === '' || !Number.isInteger(quantity) || quantity < 0) {
+      newErrors.quantity = 'Enter a non-negative whole number'
+    }
+
+    if (form.selling_price.trim() === '' || !Number.isFinite(sellingPrice) || sellingPrice <= 0) {
+      newErrors.selling_price = 'Enter a price greater than zero'
+    }
+
+    if (!Number.isFinite(costPrice) || costPrice < 0) {
+      newErrors.cost_price = 'Enter a valid non-negative cost price'
+    }
+
+    if (!Number.isInteger(reorderLevel) || reorderLevel < 0) {
+      newErrors.reorder_level = 'Enter a non-negative whole number'
+    }
+
     if (Object.keys(newErrors).length > 0) {
       setErrors(newErrors)
       return
     }
-    
+
     setIsSubmitting(true)
     try {
-      await onSubmit({
+      const saved = await onSubmit({
         ...form,
-        quantity: parseInt(form.quantity),
-        selling_price: parseFloat(form.selling_price),
-        cost_price: form.cost_price ? parseFloat(form.cost_price) : 0,
-        reorder_level: parseInt(form.reorder_level)
+        product_name: form.product_name.trim(),
+        quantity,
+        selling_price: sellingPrice,
+        cost_price: costPrice,
+        reorder_level: reorderLevel
       })
-      setForm({ product_name: '', category: '', quantity: '', selling_price: '', cost_price: '', reorder_level: '10', is_active: true })
+
+      if (!saved) return
+
+      setForm({
+        product_name: '',
+        category: '',
+        quantity: '',
+        selling_price: '',
+        cost_price: '',
+        reorder_level: '10',
+        is_active: true
+      })
       setErrors({})
     } catch (err) {
       console.error('Form submit error:', err)
@@ -835,11 +872,13 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="cost_price">Cost Price (KES)</Label>
-          <Input id="cost_price" type="number" step="0.01" min="0" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} className="rounded-xl" placeholder="0.00" />
+          <Input id="cost_price" type="number" step="0.01" min="0" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} className={`rounded-xl ${errors.cost_price ? 'border-destructive' : ''}`} placeholder="0.00" />
+          {errors.cost_price && <p className="text-xs text-destructive">{errors.cost_price}</p>}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="reorder_level">Reorder Level</Label>
-          <Input id="reorder_level" type="number" min="0" value={form.reorder_level} onChange={(e) => setForm({ ...form, reorder_level: e.target.value })} className="rounded-xl" placeholder="10" />
+          <Input id="reorder_level" type="number" min="0" value={form.reorder_level} onChange={(e) => setForm({ ...form, reorder_level: e.target.value })} className={`rounded-xl ${errors.reorder_level ? 'border-destructive' : ''}`} placeholder="10" />
+          {errors.reorder_level && <p className="text-xs text-destructive">{errors.reorder_level}</p>}
           <p className="text-xs text-muted-foreground">Alert when stock reaches this level</p>
         </div>
       </div>
