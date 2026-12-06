@@ -192,7 +192,7 @@ export default function Navbar() {
                     </Button>
                   </>
                 ) : (
-                  // ✅ Not logged in: Show Login/Signup buttons
+                  // ✅ Not logged in: Show Login button
                   <>
                     <Button
                       variant="ghost"
@@ -203,14 +203,7 @@ export default function Navbar() {
                       <LogIn className="w-4 h-4 mr-1" />
                       Login
                     </Button>
-                    <Button
-                      variant="default"
-                      size="sm"
-                      onClick={() => navigate('/signup')}
-                      className="btn-primary-gradient rounded-xl px-4 text-sm"
-                    >
-                      Sign Up
-                    </Button>
+
                   </>
                 )}
                 
@@ -310,7 +303,7 @@ export default function Navbar() {
                       </Button>
                     </>
                   ) : (
-                    // ✅ Not logged in: Show Login/Signup
+                    // ✅ Not logged in: Show Login
                     <>
                       <Button
                         variant="ghost"
@@ -320,13 +313,7 @@ export default function Navbar() {
                         <LogIn className="w-4 h-4 mr-2" />
                         Login
                       </Button>
-                      <Button
-                        variant="default"
-                        onClick={() => { navigate('/signup'); setMobileMenuOpen(false) }}
-                        className="w-full btn-primary-gradient rounded-xl"
-                      >
-                        Sign Up
-                      </Button>
+
                     </>
                   )}
                   

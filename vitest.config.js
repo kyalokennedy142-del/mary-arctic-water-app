@@ -15,7 +15,9 @@ export default defineConfig({
     restoreMocks: true,
     include: [
       'src/pages/stock/Stock.add-product.test.jsx',
-      'src/pages/stock/Stock.add-product.integration.test.jsx'
+      'src/pages/stock/Stock.add-product.integration.test.jsx',
+      'src/pages/auth/signupRouting.test.jsx',
+      'src/pages/auth/signupClosure.test.jsx'
     ]
   }
 })
