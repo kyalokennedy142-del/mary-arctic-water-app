@@ -1,13 +1,97 @@
 "use client"
 
-import { useState, useEffect } from 'react'
-import { Lock, Droplets, Eye, EyeOff } from 'lucide-react'
+import { useState, useEffect, useRef } from 'react'
+import { AlertCircle, Lock, Droplets, Eye, EyeOff } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { supabase } from '@/lib/supabaseClient'
 import { useNavigate } from 'react-router-dom'
+import { parseRecoveryTokensFromUrl } from '@/lib/auth/recoveryRedirect'
+
+const RECOVERY_SESSION_STORAGE_KEY = 'aqua-biz-recovery-user-id'
+const RECOVERY_URL_PARAMS = [
+  'access_token',
+  'code',
+  'code_verifier',
+  'error',
+  'error_code',
+  'error_description',
+  'error_uri',
+  'provider_refresh_token',
+  'provider_token',
+  'refresh_token',
+  'state',
+  'token',
+  'token_hash',
+  'type'
+]
+let recoveryUserId = null
+
+function cleanRecoveryUrl() {
+  const hashRoute = window.location.hash.slice(1).split('#')[0].split('?')[0].replace(/\/+$/, '')
+  if (hashRoute !== '/reset-password') return
+
+  try {
+    const url = new URL(window.location.href)
+    const hadRecoveryParams =
+      RECOVERY_URL_PARAMS.some((name) => url.searchParams.has(name)) ||
+      window.location.hash.includes('#', 1)
+
+    if (!hadRecoveryParams) return
+
+    RECOVERY_URL_PARAMS.forEach((name) => url.searchParams.delete(name))
+    window.history.replaceState(
+      window.history.state,
+      '',
+      `${url.pathname}${url.search}#/reset-password`
+    )
+  } catch {
+    console.error('Unable to clean recovery credentials from the URL.')
+  }
+}
+
+function clearRecoverySessionMarker() {
+  recoveryUserId = null
+  try {
+    window.sessionStorage.removeItem(RECOVERY_SESSION_STORAGE_KEY)
+  } catch {
+    console.error('Unable to clear recovery session state.')
+  }
+}
+
+function isRecoverySession(session) {
+  const userId = session?.user?.id
+  if (!userId) return false
+  if (recoveryUserId === userId) return true
+
+  try {
+    const storedUserId = window.sessionStorage.getItem(RECOVERY_SESSION_STORAGE_KEY)
+    if (storedUserId === userId) {
+      recoveryUserId = userId
+      return true
+    }
+    if (storedUserId) clearRecoverySessionMarker()
+  } catch {
+    console.error('Unable to read recovery session state.')
+  }
+
+  return false
+}
+
+supabase.auth.onAuthStateChange((event, session) => {
+  if (event === 'PASSWORD_RECOVERY' && session?.user?.id) {
+    recoveryUserId = session.user.id
+    try {
+      window.sessionStorage.setItem(RECOVERY_SESSION_STORAGE_KEY, recoveryUserId)
+    } catch {
+      console.error('Unable to persist recovery session state.')
+    }
+  } else if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') {
+    clearRecoverySessionMarker()
+  }
+})
 
 export default function ResetPassword() {
   const navigate = useNavigate()
@@ -15,57 +99,108 @@ export default function ResetPassword() {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
-  const [isSessionReady, setIsSessionReady] = useState(false)
+  const [recoveryStatus, setRecoveryStatus] = useState('loading')
+  const [passwordUpdated, setPasswordUpdated] = useState(false)
+  const [signOutFailed, setSignOutFailed] = useState(false)
+  const passwordUpdateInFlightRef = useRef(false)
 
-  // 🔒 FIX: Extract recovery token from URL and create session
   useEffect(() => {
-    const processRecoveryToken = async () => {
-      try {
-        // Supabase v2 uses PKCE (code in URL query params)
-        const urlParams = new URLSearchParams(window.location.search)
-        const code = urlParams.get('code')
-        const type = urlParams.get('type')
+    let isMounted = true
+    let hasRecoverySession = false
+    let ordinarySessionTimer
 
-        // Older Supabase uses implicit flow (token in URL hash)
-        const hashParams = new URLSearchParams(window.location.hash.substring(1))
-        const accessToken = hashParams.get('access_token')
-        const refreshToken = hashParams.get('refresh_token')
+    const finishValidation = (status) => {
+      if (!isMounted || (hasRecoverySession && status !== 'ready')) return
+      if (status === 'ready') hasRecoverySession = true
+      clearTimeout(validationTimeout)
+      clearTimeout(ordinarySessionTimer)
+      setRecoveryStatus(status)
+    }
 
-        if (code && type === 'recovery') {
-          // Exchange the code for a session
-          const { error } = await supabase.auth.exchangeCodeForSession(code)
-          if (error) {
-            console.error('Exchange code error:', error)
-            toast.error('Invalid or expired reset link.')
-          } else {
-            setIsSessionReady(true)
-          }
-        } else if (accessToken && refreshToken) {
-          // Set the session manually from hash
-          const { error } = await supabase.auth.setSession({
-            access_token: accessToken,
-            refresh_token: refreshToken
-          })
-          if (error) {
-            console.error('Set session error:', error)
-            toast.error('Invalid or expired reset link.')
-          } else {
-            setIsSessionReady(true)
-          }
+    const validationTimeout = setTimeout(() => {
+      finishValidation('error')
+    }, 10000)
+
+    const rejectOrdinarySession = () => {
+      clearTimeout(ordinarySessionTimer)
+      ordinarySessionTimer = setTimeout(() => {
+        finishValidation('invalid')
+      }, 0)
+    }
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!isMounted) return
+
+      if (event === 'PASSWORD_RECOVERY' && session?.user?.id) {
+        finishValidation('ready')
+      } else if (event === 'INITIAL_SESSION') {
+        if (!session) {
+          finishValidation('invalid')
+        } else if (isRecoverySession(session)) {
+          finishValidation('ready')
         } else {
-          toast.error('No recovery token found in URL.')
+          rejectOrdinarySession()
         }
-      } catch (err) {
-        console.error('Token processing error:', err)
-        toast.error('Failed to process reset link.')
+      } else if ((event === 'SIGNED_IN' || event === 'SIGNED_OUT') && !hasRecoverySession) {
+        finishValidation('invalid')
+      }
+    })
+
+    const waitForRecoverySession = async () => {
+      const recoveryTokens = parseRecoveryTokensFromUrl()
+      if (recoveryTokens) {
+        try {
+          const { data, error } = await supabase.auth.setSession({
+            access_token: recoveryTokens.accessToken,
+            refresh_token: recoveryTokens.refreshToken
+          })
+          if (error || !data?.session?.user?.id) {
+            finishValidation('invalid')
+            return
+          }
+          cleanRecoveryUrl()
+          recoveryUserId = data.session.user.id
+          try {
+            window.sessionStorage.setItem(RECOVERY_SESSION_STORAGE_KEY, recoveryUserId)
+          } catch {
+            console.error('Unable to persist recovery session state.')
+          }
+          finishValidation('ready')
+        } catch {
+          finishValidation('error')
+        }
+        return
+      }
+
+      try {
+        const { data: { session }, error } = await supabase.auth.getSession()
+        if (error) {
+          finishValidation('error')
+        } else if (!session) {
+          finishValidation('invalid')
+        } else if (isRecoverySession(session)) {
+          cleanRecoveryUrl()
+          finishValidation('ready')
+        } else {
+          rejectOrdinarySession()
+        }
+      } catch {
+        finishValidation('error')
       }
     }
 
-    processRecoveryToken()
+    waitForRecoverySession()
+    return () => {
+      isMounted = false
+      clearTimeout(validationTimeout)
+      clearTimeout(ordinarySessionTimer)
+      subscription?.unsubscribe()
+    }
   }, [])
 
   const handleReset = async (e) => {
     e.preventDefault()
+    if (passwordUpdateInFlightRef.current || passwordUpdated) return
     
     if (password.length < 6) {
       toast.error('Password must be at least 6 characters')
@@ -77,24 +212,96 @@ export default function ResetPassword() {
       return
     }
     
+    passwordUpdateInFlightRef.current = true
     setIsLoading(true)
     try {
-      // Now that the session is ready, this will work!
       const { error } = await supabase.auth.updateUser({ password })
       if (error) throw error
-      
-      toast.success('Password updated! Please login.')
-      await supabase.auth.signOut()
-      setTimeout(() => navigate('/login'), 2000)
-    } catch (err) {
-      toast.error('Failed: ' + err.message)
+
+      setPasswordUpdated(true)
+      toast.success('Password updated successfully.')
+    } catch {
+      passwordUpdateInFlightRef.current = false
+      toast.error('Unable to update password. Please try again.')
+      setIsLoading(false)
+      return
+    }
+
+    try {
+      const { error } = await supabase.auth.signOut()
+      if (error) throw error
+      navigate('/login', { replace: true })
+    } catch {
+      setSignOutFailed(true)
     } finally {
       setIsLoading(false)
     }
   }
 
-  // Show loading state while processing the token
-  if (!isSessionReady) {
+  if (passwordUpdated) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-blue-50 via-white to-blue-50 p-4">
+        <div className="w-full max-w-md text-center">
+          <div className="w-16 h-16 rounded-2xl bg-linear-to-br from-primary/20 to-primary-light/20 flex items-center justify-center mx-auto mb-4">
+            <Droplets className="w-8 h-8 text-primary" />
+          </div>
+          <h1 className="text-2xl font-bold text-foreground mb-2">Password Updated</h1>
+          <p role="status" className="text-muted-foreground mb-6">
+            Your password was updated successfully.
+          </p>
+          {signOutFailed ? (
+            <>
+              <p className="text-muted-foreground mb-6">
+                We could not sign you out automatically. Continue to login with your new password.
+              </p>
+              <Button onClick={() => navigate('/login', { replace: true })} className="btn-primary-gradient rounded-xl w-full">
+                Continue to Login
+              </Button>
+            </>
+          ) : (
+            <p className="text-muted-foreground">Signing you out...</p>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  if (recoveryStatus === 'invalid' || recoveryStatus === 'error') {
+    const isInvalidLink = recoveryStatus === 'invalid'
+
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-blue-50 via-white to-blue-50 p-4">
+        <div className="w-full max-w-md text-center">
+          <div className="w-16 h-16 rounded-2xl bg-red-100 flex items-center justify-center mx-auto mb-4">
+            <AlertCircle className="w-8 h-8 text-red-600" />
+          </div>
+          <h1 className="text-2xl font-bold text-foreground mb-2">
+            {isInvalidLink ? 'Reset Link Invalid or Expired' : 'Unable to Verify Reset Link'}
+          </h1>
+          <p className="text-muted-foreground mb-6">
+            {isInvalidLink
+              ? 'This password reset link may have expired or already been used. Request a new link to continue.'
+              : 'We could not verify your recovery session. Try again or request a new reset link.'}
+          </p>
+          <div className="space-y-3">
+            {!isInvalidLink && (
+              <Button onClick={() => window.location.reload()} className="btn-primary-gradient rounded-xl w-full">
+                Try Again
+              </Button>
+            )}
+            <Button onClick={() => navigate('/forgot-password')} className="btn-primary-gradient rounded-xl w-full">
+              Request a New Link
+            </Button>
+            <Button variant="ghost" onClick={() => navigate('/login')} className="w-full text-muted-foreground">
+              Back to Login
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  if (recoveryStatus === 'loading') {
     return (
       <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-blue-50 via-white to-blue-50 p-4">
         <div className="text-center">
