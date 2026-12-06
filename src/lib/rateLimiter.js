@@ -67,8 +67,7 @@ const logSecurityEvent = async (type, details) => {
       user_id: user?.id || null,
       user_email: details.identifier || null,
       event_type: type,
-      details: JSON.stringify(details),
-      timestamp: new Date().toISOString()
+      details: JSON.stringify(details)
     })
   } catch (error) {
     console.warn('Failed to log security event:', error)

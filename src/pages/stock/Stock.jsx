@@ -872,8 +872,9 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="cost_price">Cost Price (KES)</Label>
-          <Input id="cost_price" type="number" step="0.01" min="0" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} className={`rounded-xl ${errors.cost_price ? 'border-destructive' : ''}`} placeholder="0.00" />
+          <Input id="cost_price" type="number" step="0.01" min="0" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} className={`rounded-xl ${errors.cost_price ? 'border-destructive' : ''}`} placeholder="0.00" disabled />
           {errors.cost_price && <p className="text-xs text-destructive">{errors.cost_price}</p>}
+          <p className="text-xs text-muted-foreground">Protected owner cost-price access is pending; existing cost prices are preserved and not overwritten.</p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="reorder_level">Reorder Level</Label>

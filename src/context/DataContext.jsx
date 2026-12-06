@@ -155,7 +155,7 @@ export function DataProvider({ children }) {
 
   const getStock = useCallback(async () => {
     const { data } = await safeFetch(
-      supabase.from('stock').select('id, product_name, category, quantity, selling_price, cost_price, reorder_level, is_active').order('product_name'),
+      supabase.from('stock').select('id, product_name, category, quantity, selling_price, reorder_level, is_active').order('product_name'),
       'Failed to load stock'
     )
     return data

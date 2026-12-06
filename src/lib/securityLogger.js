@@ -51,8 +51,7 @@ export const logSecurityEvent = async (eventType, details = {}) => {
           timestamp: new Date().toISOString()
         }),
         ip_address: ipAddress,
-        user_agent: navigator.userAgent,
-        timestamp: new Date().toISOString()
+        user_agent: navigator.userAgent
       }
       
       // Insert into security_events table (no await - fire-and-forget)

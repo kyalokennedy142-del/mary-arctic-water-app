@@ -17,7 +17,10 @@ export default defineConfig({
       'src/pages/stock/Stock.add-product.test.jsx',
       'src/pages/stock/Stock.add-product.integration.test.jsx',
       'src/pages/auth/signupRouting.test.jsx',
-      'src/pages/auth/signupClosure.test.jsx'
+      'src/pages/auth/signupClosure.test.jsx',
+      'src/lib/securityLogger.test.jsx',
+      'src/lib/rateLimiter.test.js',
+      'src/context/DataContext.stock.test.jsx'
     ]
   }
 })
