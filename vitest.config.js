@@ -28,7 +28,9 @@ export default defineConfig({
       'src/lib/securityLogger.test.jsx',
       'src/lib/rateLimiter.test.js',
       'src/context/DataContext.stock.test.jsx',
-      'src/lib/stockCostPrice.test.js'
+      'src/lib/salesAtomic.test.js',
+      'src/lib/stockCostPrice.test.js',
+      'src/pages/stock/Stock.costprice.test.jsx'
     ]
   }
 })

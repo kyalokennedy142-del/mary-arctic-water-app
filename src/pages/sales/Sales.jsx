@@ -74,7 +74,7 @@ export default function Sales() {
   // eslint-disable-next-line no-unused-vars
   const { sanitize, sanitizeForm } = useSanitize()
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async ({ afterSale = false } = {}) => {
     try {
       setLoading(true)
       debugSupabase('🛒 Sales: Starting data load (getCustomers, getStock, getSales)')
@@ -98,7 +98,9 @@ export default function Sales() {
     } catch (error) {
       debugSupabase(`❌ Sales load error: ${error.message}`)
       console.error('Load error:', error)
-      toast.error('Failed to load data')
+      toast.error(afterSale
+        ? 'Sale saved, but refreshing sales data failed. Please refresh.'
+        : 'Failed to load data')
       endTiming('sales-load')
     } finally {
       setLoading(false)
@@ -135,6 +137,36 @@ export default function Sales() {
   }, [customers, createCustomer])
 
   const handleSaleSubmit = async (saleData) => {
+    if (!editingSale) {
+      const isWalkIn = saleData.customer_id === 'walkin'
+      const sanitizedNotes = sanitizeForm({ notes: saleData.notes })
+      const newSale = await createSale({
+        idempotency_key: saleData.idempotency_key,
+        customer_mode: isWalkIn ? 'walk_in' : 'existing',
+        customer_id: isWalkIn ? null : saleData.customer_id,
+        stock_id: saleData.product_id,
+        quantity: parseInt(saleData.quantity_sold),
+        unit_price: parseFloat(saleData.price),
+        sale_date: saleData.date,
+        notes: sanitizedNotes.notes || null
+      })
+
+      try {
+        await logSecurityEvent(SECURITY_EVENTS.DATA_CREATE, {
+          table: 'sales',
+          recordId: newSale.id,
+          customer: newSale.customer_name,
+          total: newSale.total
+        })
+      } catch (error) {
+        console.error('Sale saved, but security event logging failed:', error)
+        toast.warning('Sale saved, but security event logging failed.')
+      }
+
+      await loadData({ afterSale: true })
+      return newSale
+    }
+
     try {
       let finalSaleData = { ...saleData }
       
@@ -162,32 +194,19 @@ export default function Sales() {
           finalSaleData.customer_name = selectedCustomer.name
         }
       }
-      
-      if (editingSale) {
-        await updateSale(editingSale.id, finalSaleData)
-        
-        await logSecurityEvent(SECURITY_EVENTS.DATA_UPDATE, {
-          table: 'sales',
-          recordId: editingSale.id,
-          customer: finalSaleData.customer_name,
-          total: finalSaleData.total
-        })
-        
-        setEditingSale(null)
-        setShowEditModal(false)
-        toast.success('Sale updated!')
-      } else {
-        const newSale = await createSale(finalSaleData)
-        
-        await logSecurityEvent(SECURITY_EVENTS.DATA_CREATE, {
-          table: 'sales',
-          recordId: newSale?.id,
-          customer: finalSaleData.customer_name,
-          total: finalSaleData.total
-        })
-        
-        toast.success('Sale recorded!')
-      }
+
+      await updateSale(editingSale.id, finalSaleData)
+
+      await logSecurityEvent(SECURITY_EVENTS.DATA_UPDATE, {
+        table: 'sales',
+        recordId: editingSale.id,
+        customer: finalSaleData.customer_name,
+        total: finalSaleData.total
+      })
+
+      setEditingSale(null)
+      setShowEditModal(false)
+      toast.success('Sale updated!')
       await loadData()
       return true
     } catch (err) {

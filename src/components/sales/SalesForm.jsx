@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { ShoppingCart, AlertCircle, RotateCcw, CheckCircle2, Calendar } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext' 
+import { getSaleIdempotencyKey } from '@/lib/salesAtomic'
 
 // 🔒 FIX 1: Timezone-safe date function
 const getLocalDate = () => {
@@ -33,6 +34,7 @@ export default function SalesForm({
 }) {
   const { user } = useAuth()
   const [formKey, setFormKey] = useState(0)
+  const idempotencyKeyRef = useRef(null)
   
   const [form, setForm] = useState({
     customer_id: '',
@@ -72,9 +74,12 @@ export default function SalesForm({
 
   const categories = [...new Set(stock.map(item => item.category).filter(Boolean))]
 
-  const availableStock = stock.filter(item => 
-    item.quantity > 0 && (!form.category || item.category === form.category)
-  )
+  const availableStock = stock.filter(item => {
+    const isCurrentHistoricalProduct = editingSale?.product_id === item.id
+    const isSellableForNewSale = item.is_active === true && item.quantity > 0
+    return (isSellableForNewSale || isCurrentHistoricalProduct) &&
+      (!form.category || item.category === form.category)
+  })
 
   useEffect(() => {
     if (form.product_id) {
@@ -104,6 +109,9 @@ export default function SalesForm({
       newErrors.customer_id = 'Please select a valid customer'
     }
     if (!form.product_id) newErrors.product_id = 'Please select a product'
+    else if (!editingSale && selectedStock?.is_active !== true) {
+      newErrors.product_id = 'Only active stock can be selected for a new sale'
+    }
     if (!form.quantity || parseInt(form.quantity) < 1) {
       newErrors.quantity = 'Quantity must be at least 1'
     } else if (selectedStock && parseInt(form.quantity) > selectedStock.quantity) {
@@ -113,7 +121,7 @@ export default function SalesForm({
     if (!form.date) newErrors.date = 'Please select a date'
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
-  }, [form, selectedStock])
+  }, [form, selectedStock, customers, editingSale])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -143,11 +151,33 @@ export default function SalesForm({
       }
       
       if (editingSale?.id) saleData.id = editingSale.id
-      
-      await onSubmit(saleData)
+
+      if (!editingSale) {
+        const customerMode = saleData.customer_id === 'walkin' ? 'walk_in' : 'existing'
+        const fingerprint = JSON.stringify({
+          actor_id: user?.id || null,
+          customer_mode: customerMode,
+          customer_id: customerMode === 'walk_in' ? null : saleData.customer_id,
+          stock_id: saleData.product_id,
+          quantity: saleData.quantity_sold,
+          unit_price: saleData.price,
+          sale_date: saleData.date,
+          notes: saleData.notes
+        })
+        saleData.idempotency_key = getSaleIdempotencyKey(idempotencyKeyRef, fingerprint)
+      }
+
+      const result = await onSubmit(saleData)
+      if (!editingSale && !result?.id) {
+        throw new Error('Sale creation did not return a confirmed result')
+      }
+
+      if (!editingSale) {
+        idempotencyKeyRef.current = null
+        handleClearForm()
+      }
+
       toast.success(editingSale ? 'Sale updated!' : 'Sale recorded!')
-      
-      if (!editingSale) handleClearForm()
     } catch (error) {
       toast.error('Failed: ' + error.message)
     } finally {
@@ -236,7 +266,12 @@ export default function SalesForm({
                   return (
                     <SelectItem key={item.id} value={item.id}>
                       <div className="flex justify-between w-full">
-                        <span>{item.product_name}</span>
+                        <span>
+                          {item.product_name}
+                          {item.is_active !== true && editingSale?.product_id === item.id
+                            ? ' (inactive product on existing sale)'
+                            : ''}
+                        </span>
                         <span className={`text-xs px-2 py-0.5 rounded-full border ${badge.class}`}>{badge.label}</span>
                       </div>
                     </SelectItem>
