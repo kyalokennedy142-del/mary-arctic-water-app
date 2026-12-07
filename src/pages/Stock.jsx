@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useData } from "@/context/DataContext"
 import { toast } from "sonner"
+import { getStockInsertErrorMessage } from '@/lib/stockInsert'
 
 // ✅ ADD: Security utilities for sanitization
 import { useSanitize } from '@/hooks/useSanitize'
@@ -89,9 +90,7 @@ export default function Stock() {
     const sanitizedData = {
       ...sanitizeForm({
         product_name: formData.product_name,
-        category: formData.category,
-        description: formData.description,
-        supplier: formData.supplier
+        category: formData.category
       }),
       // ✅ Keep numeric fields as numbers (don't sanitize numbers)
       quantity: parseInt(formData.quantity) || 0,
@@ -120,6 +119,7 @@ export default function Stock() {
       } else {
         // ✅ Create new stock with sanitized data
         const newStock = await createStock(sanitizedData)
+        if (!newStock?.id) throw new Error('Stock insert returned no record')
         
         // ✅ Log security event
         await logSecurityEvent(SECURITY_EVENTS.DATA_CREATE, {
@@ -135,7 +135,7 @@ export default function Stock() {
       return true
     } catch (err) {
       console.error('Save stock error:', err)
-      toast.error('Failed to save product')
+      toast.error(editingItem ? 'Failed to save product' : getStockInsertErrorMessage(err))
       return false
     }
   }, [editingItem, createStock, updateStock, loadStock, sanitizeForm])
@@ -714,13 +714,14 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
     
     setIsSubmitting(true)
     try {
-      await onSubmit({
+      const saved = await onSubmit({
         ...form,
         quantity: parseInt(form.quantity),
         selling_price: parseFloat(form.selling_price),
         cost_price: form.cost_price ? parseFloat(form.cost_price) : 0,
         reorder_level: parseInt(form.reorder_level)
       })
+      if (!saved) return
       setForm({ product_name: '', category: '', quantity: '', selling_price: '', cost_price: '', reorder_level: '10', is_active: true })
       setErrors({})
     } catch (err) {

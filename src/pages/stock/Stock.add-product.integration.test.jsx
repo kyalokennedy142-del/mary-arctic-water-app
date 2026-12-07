@@ -155,7 +155,6 @@ describe.each(stockPages)('%s DataProvider Add Product integration', (_name, Com
         category: 'water-bottles-filled',
         quantity: 5,
         selling_price: 20,
-        cost_price: 0,
         reorder_level: 10,
         is_active: true
       }]

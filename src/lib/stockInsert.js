@@ -12,7 +12,6 @@ export async function insertStockRecord(supabase, stockData, { onQueryComplete }
     category: stockData.category,
     quantity: stockData.quantity,
     selling_price: stockData.selling_price,
-    cost_price: stockData.cost_price,
     reorder_level: stockData.reorder_level,
     is_active: stockData.is_active
   }
@@ -20,7 +19,7 @@ export async function insertStockRecord(supabase, stockData, { onQueryComplete }
   const { data, error } = await supabase
     .from('stock')
     .insert([stockToInsert])
-    .select()
+    .select('id, product_name, category, quantity, selling_price, reorder_level, is_active')
     .single()
 
   onQueryComplete?.()

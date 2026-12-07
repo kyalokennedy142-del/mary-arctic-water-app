@@ -41,7 +41,6 @@ test('insertStockRecord inserts only the seven supported fields and returns the 
       category: 'water-bottles-filled',
       quantity: 4,
       selling_price: 25,
-      cost_price: 10,
       reorder_level: 3,
       is_active: true
     }]

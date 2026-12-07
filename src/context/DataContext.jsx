@@ -3,6 +3,8 @@ import { createContext, useContext, useState, useCallback } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 import { debugRLS, debugRLSError, debugSupabase, startTiming, endTiming, addTimingEvent } from '@/lib/debug'
 import { toast } from 'sonner'   
+import { Sentry } from '@/sentry' // ✅ Sentry imported
+import { recordSaleAtomic } from '@/lib/salesAtomic'
 import { insertStockRecord } from '@/lib/stockInsert'
 
 const DataContext = createContext(null)
@@ -25,40 +27,55 @@ export function DataProvider({ children }) {
   const [globalLoading, setGlobalLoading] = useState(false)
   const [globalError, setGlobalError] = useState(null)
 
-  const safeFetch = useCallback(async (query, errorMessage = 'Operation failed') => {
+  // ✅ UPDATED SAFE FETCH WITH SENTRY TRACKING
+  const safeFetch = useCallback(async (query, errorMessage = 'Operation failed', {
+    propagateErrors = false,
+    notifyError
+  } = {}) => {
     const queryKey = `safeFetch-${Math.random().toString(36).substring(7)}`
     startTiming(queryKey)
     addTimingEvent(queryKey, 'safeFetch-start')
-    
+    let result
     try {
-      const { data, error } = await query
-      addTimingEvent(queryKey, 'query-complete')
-      
-      if (error) {
-        if (error.code === '42501' || error.status === 403) {
-          debugRLSError(error, errorMessage)
-          debugRLS(`🔐 RLS violation on: ${errorMessage}`, { code: error.code, status: error.status })
-          toast.error('Access denied. Please contact admin.')
-          endTiming(queryKey)
-          return { data: [], error: null }
-        }
-        debugSupabase(`❌ Query error on ${errorMessage}:`, error)
-        toast.error(errorMessage + ': ' + error.message)
-        endTiming(queryKey)
-        return { data: [], error }
-      }
-      debugSupabase(`✅ ${errorMessage} - success`)
-      endTiming(queryKey)
-      return { data: data || [], error: null }
+      result = await query
     } catch (err) {
+      Sentry.captureException(err, { extra: { errorMessage } });
       debugSupabase(`❌ Unexpected error on ${errorMessage}:`, err)
-      toast.error('Unexpected error: ' + err.message)
+      if (notifyError) notifyError(err, true)
+      else toast.error('Unexpected error: ' + err.message)
       endTiming(queryKey)
+      if (propagateErrors) throw err
       return { data: [], error: err }
     }
+
+    addTimingEvent(queryKey, 'query-complete')
+    const { data, error } = result
+    if (error) {
+      const isAccessError = error.code === '42501' || error.status === 403
+      if (isAccessError) {
+        debugRLSError(error, errorMessage)
+        debugRLS(`🔐 RLS violation on: ${errorMessage}`, { code: error.code, status: error.status })
+        Sentry.captureException(new Error(`RLS Violation: ${errorMessage}`), {
+          extra: { errorCode: error.code, status: error.status }
+        })
+        if (notifyError) notifyError(error)
+        else toast.error('Access denied. Please contact admin.')
+      } else {
+        Sentry.captureException(error, { extra: { errorMessage } })
+        debugSupabase(`❌ Query error on ${errorMessage}:`, error)
+        if (notifyError) notifyError(error)
+        else toast.error(errorMessage + ': ' + error.message)
+      }
+      endTiming(queryKey)
+      if (propagateErrors) throw error
+      return { data: [], error: isAccessError ? null : error }
+    }
+    debugSupabase(`✅ ${errorMessage} - success`)
+    endTiming(queryKey)
+    return { data: data || [], error: null }
   }, [])
 
-  const sanitizeForDatabase = (data) => {
+  const sanitizeForDatabase = useCallback((data) => {
     const sanitized = {}
     for (const [key, value] of Object.entries(data)) {
       if (key.endsWith('_id') || key === 'id' || 
@@ -79,7 +96,7 @@ export function DataProvider({ children }) {
       }
     }
     return sanitized
-  }
+  }, [])
 
   // ============================================
   // CUSTOMERS
@@ -174,7 +191,6 @@ export function DataProvider({ children }) {
         category: sanitizedStockData.category,
         quantity: stockData.quantity,
         selling_price: stockData.selling_price,
-        cost_price: stockData.cost_price,
         reorder_level: stockData.reorder_level,
         is_active: stockData.is_active !== false
       }
@@ -201,19 +217,22 @@ export function DataProvider({ children }) {
   const updateStock = useCallback(async (id, stockData) => {
     if (!id) throw new Error('Invalid stock ID')
     const stockToUpdate = Object.entries({
+      product_name: stockData.product_name,
+      category: stockData.category,
       quantity: stockData.quantity !== undefined ? parseInt(stockData.quantity) : undefined,
       selling_price: stockData.selling_price !== undefined ? parseFloat(stockData.selling_price) : undefined,
-      cost_price: stockData.cost_price !== undefined ? parseFloat(stockData.cost_price) : 0,
       reorder_level: stockData.reorder_level !== undefined ? parseInt(stockData.reorder_level) : undefined,
       is_active: stockData.is_active,
       updated_at: new Date().toISOString()
     }).reduce((acc, [key, value]) => { if (value !== undefined) acc[key] = value; return acc }, {})
     
     const { data, error } = await safeFetch(
-      supabase.from('stock').update(stockToUpdate).eq('id', id).select().single(),
+      supabase.from('stock').update(stockToUpdate).eq('id', id).select('id, product_name, category, quantity, selling_price, reorder_level, is_active').single(),
       'Failed to update stock'
     )
-    if (!error) toast.success('Stock updated!')
+    if (error) throw error
+    if (!data?.id) throw new Error('Stock update affected no record')
+    toast.success('Stock updated!')
     return data
   }, [safeFetch])
 
@@ -283,9 +302,11 @@ export function DataProvider({ children }) {
       throw new Error('Not enough stock')
     }
     const { data, error } = await safeFetch(
-      supabase.from('stock').update({ quantity: current.quantity - quantitySold, updated_at: new Date().toISOString() }).eq('id', id).select().single(),
+      supabase.from('stock').update({ quantity: current.quantity - quantitySold, updated_at: new Date().toISOString() }).eq('id', id).select('id, product_name, category, quantity, selling_price, reorder_level, is_active').single(),
       'Failed to reduce stock'
     )
+    if (error) throw error
+    if (!data?.id) throw new Error('Stock reduction affected no record')
     return data
   }, [safeFetch])
 
@@ -293,7 +314,7 @@ export function DataProvider({ children }) {
   // SALES
   // ============================================
 
-    const getSales = useCallback(async (includeArchived = false) => {
+  const getSales = useCallback(async (includeArchived = false) => {
     let query = supabase
       .from('sales')
       .select('id, customer_id, customer_name, product_id, product_name, quantity_sold, price, total, date, is_archived, notes, recorded_by')
@@ -307,40 +328,20 @@ export function DataProvider({ children }) {
   }, [safeFetch])
 
   const createSale = useCallback(async (saleData) => {
-    // 🔒 FIX: If it's a walk-in customer, we might need to handle the ID, 
-    // but assuming Sales.jsx handles the walk-in ID creation, we just save the data here.
-    
-    const { data: sale, error: saleError } = await safeFetch(
-      supabase.from('sales').insert([{ 
-        customer_id: saleData.customer_id,
-        // 🔒 THE MISSING LINK: We must explicitly save the customer_name to the database!
-        customer_name: saleData.customer_name || 'Unknown Customer', 
-        product_id: saleData.product_id,
-        product_name: saleData.product_name || 'Unknown Product',
-        quantity_sold: parseInt(saleData.quantity_sold),
-        price: parseFloat(saleData.price),
-        total: parseFloat(saleData.total),
-        date: saleData.date || new Date().toISOString(),
-        notes: saleData.notes || null,
-        recorded_by: saleData.recorded_by 
-      }]).select('id, customer_name, product_name, total, date, notes').single(),
-      'Failed to record sale'
-    )
-    if (saleError) throw saleError
-    
-    // Reduce stock after successful sale
-    await reduceStock(saleData.product_id, parseInt(saleData.quantity_sold))
-    
-    toast.success('Sale recorded!')
-    return sale
-  }, [safeFetch, reduceStock])
+    try {
+      return await recordSaleAtomic(supabase, saleData)
+    } catch (error) {
+      Sentry.captureException(error, { extra: { operation: 'record_sale_atomic' } })
+      debugSupabase('Failed to record sale atomically:', error)
+      throw error
+    }
+  }, [])
 
   const updateSale = useCallback(async (id, saleData) => {
     if (!id) throw new Error('Invalid sale ID')
     const { data, error } = await safeFetch(
       supabase.from('sales').update({
         ...saleData,
-        // 🔒 FIX: Ensure customer_name is updated if the owner edits the sale
         customer_name: saleData.customer_name, 
         product_name: saleData.product_name,
         quantity_sold: saleData.quantity_sold !== undefined ? parseInt(saleData.quantity_sold) : undefined,
