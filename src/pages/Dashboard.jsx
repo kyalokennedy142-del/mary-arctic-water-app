@@ -13,16 +13,18 @@ import {
   ArrowDownRight,
   ChevronRight,
   Calendar,
-  Download,  // ✅ Install icon
-  Bell        // ✅ Notification icon
+  Download,
+  Bell
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { useData } from '@/context/DataContext'
-// eslint-disable-next-line no-unused-vars
 import { debugSupabase, startTiming, endTiming, addTimingEvent } from '@/lib/debug'
 import { toast } from 'sonner'
 import { useNavigate } from 'react-router-dom'
+
+// ✅ SENTRY IMPORT
+import { Sentry } from '@/sentry'
 
 // Format KES currency
 const formatKES = (amount) => new Intl.NumberFormat('en-KE', {
@@ -215,10 +217,14 @@ export default function Dashboard() {
   const [selectedEndDate, setSelectedEndDate] = useState('')
   const [showDatePicker, setShowDatePicker] = useState(false)
 
-  // ✅ PWA: Install prompt state
   const [deferredPrompt, setDeferredPrompt] = useState(null)
 
   const { getCustomers, getStock, getSales } = useData()
+
+  // ✅ TEMPORARY TEST: Trigger a fake message to prove Sentry works
+  useEffect(() => {
+    Sentry.captureMessage("🚀 Sentry is successfully connected to AquaBiz!");
+  }, []);
 
   const loadDashboardData = useCallback(async () => {
     try {
@@ -273,7 +279,6 @@ export default function Dashboard() {
   // ✅ PWA: Handle install click (ALWAYS VISIBLE BUTTON)
   const handleInstallClick = () => {
     if (deferredPrompt) {
-      // ✅ App is installable - show native prompt
       deferredPrompt.prompt()
       deferredPrompt.userChoice.then((choiceResult) => {
         if (choiceResult.outcome === 'accepted') {
@@ -284,7 +289,6 @@ export default function Dashboard() {
         setDeferredPrompt(null)
       })
     } else {
-      // ✅ App not installable - show helpful message
       toast.info('📱 To install: Use Chrome on Android, or tap Share → "Add to Home Screen" on iOS')
     }
   }
@@ -308,7 +312,6 @@ export default function Dashboard() {
         return
       }
 
-      // ✅ YOUR REAL VAPID PUBLIC KEY (replace with actual key from https://web-push-codelab.glitch.me/)
       const VAPID_PUBLIC_KEY = 'YOUR_REAL_VAPID_PUBLIC_KEY_HERE'
       
       if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY === 'YOUR_REAL_VAPID_PUBLIC_KEY_HERE') {
@@ -921,7 +924,6 @@ export default function Dashboard() {
       
       {/* ✅ PWA Install & Notification Buttons - ALWAYS VISIBLE */}
       <div className="flex flex-wrap gap-3 pt-4">
-        {/* ✅ Install Button - ALWAYS SHOWS (removed isInstallable condition) */}
         <Button 
           onClick={handleInstallClick} 
           className="flex items-center gap-2 border-primary/30 hover:bg-primary/10"

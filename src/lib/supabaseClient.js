@@ -20,11 +20,10 @@ export const supabase = createClient(supabaseUrl, supabaseKey, {
     // ✅ CRITICAL FIX: Prevent lock conflicts
     autoRefreshToken: true,           // Keep true for session freshness
     persistSession: true,              // Keep true for persistence
-    detectSessionInUrl: false,         // Prevent URL hijacking
+    detectSessionInUrl: true,
     storage: window.localStorage,      // Secure storage
     
-    // ✅ NEW: Add flowType for better auth flow control
-    flowType: 'implicit'               // Better for SPA apps
+    flowType: 'pkce'
   },
   
   // ✅ Global fetch interceptor for RLS error handling
@@ -79,16 +78,21 @@ export const getCurrentUser = async () => {
 // ✅ Helper: Get user role
 export const getUserRole = async (userId) => {
   try {
-    const { data: profile } = await supabase
+    const { data: profile, error } = await supabase
       .from('user_profiles')
       .select('role')
       .eq('id', userId)
       .single()
-    
-    return profile?.role || 'admin' // Default to admin since both users are admins
+
+    if (error) {
+      console.error('Error getting user role:', error)
+      return null
+    }
+
+    return ['owner', 'attendant'].includes(profile?.role) ? profile.role : null
   } catch (error) {
     console.error('Error getting user role:', error)
-    return 'admin' // Safe default
+    return null
   }
 }
 

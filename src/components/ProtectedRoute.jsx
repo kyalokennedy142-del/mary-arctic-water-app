@@ -9,12 +9,12 @@ export default function ProtectedRoute({ children }) {
   const location = useLocation()
 
   // ✅ Show error if auth failed
-  if (authError) {
+  if (authError || (!loading && user && !['owner', 'attendant'].includes(userRole))) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background p-4">
         <div className="card p-6 max-w-md text-center">
           <h2 className="text-xl font-bold text-destructive mb-2">Authentication Error</h2>
-          <p className="text-muted-foreground mb-4">{authError}</p>
+          <p className="text-muted-foreground mb-4">{authError || 'Your account role is missing or invalid. Contact an owner.'}</p>
           <button 
             onClick={() => window.location.reload()}
             className="btn-primary-gradient rounded-xl px-6 py-2"

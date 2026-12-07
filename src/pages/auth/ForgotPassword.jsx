@@ -8,6 +8,7 @@ import { Label } from '@/components/ui/label'
 import { toast } from 'sonner'
 import { supabase } from '@/lib/supabaseClient'
 import { useNavigate } from 'react-router-dom'
+import { createRecoveryRedirectUrl } from '@/lib/auth/recoveryRedirect'
 
 export default function ForgotPassword() {
   const navigate = useNavigate()
@@ -20,11 +21,22 @@ export default function ForgotPassword() {
       toast.error('Please enter your email')
       return
     }
+
+    let redirectTo
+    try {
+      redirectTo = createRecoveryRedirectUrl(
+        import.meta.env.VITE_APP_ORIGIN,
+        window.location.origin
+      )
+    } catch (error) {
+      toast.error(error.message)
+      return
+    }
+
     setIsLoading(true)
     try {
-      // 🔒 Hardcoded Vercel URL for redirect
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
-        redirectTo: 'https://mary-arctic-water-app-nine.vercel.app/#/reset-password'
+        redirectTo
       })
       if (error) throw error
       toast.success('Reset link sent! Check your email.')
