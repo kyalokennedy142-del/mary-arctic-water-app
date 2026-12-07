@@ -20,8 +20,11 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { useData } from "@/context/DataContext"
+import { AuthContext } from "@/context/AuthContext"
+import { useContext } from "react"
 import { toast } from "sonner"
 import { getStockInsertErrorMessage } from '@/lib/stockInsert'
+import { getStockCostPrices, isOwnerWithAal2, setStockCostPrice, validateCostPrice } from '@/lib/stockCostPrice'
 
 // ✅ ADD: Security utilities for sanitization
 import { useSanitize } from '@/hooks/useSanitize'
@@ -35,6 +38,7 @@ const getStockView = (item) => {
 
 export default function Stock() {
   const [stock, setStock] = useState([])
+  const [costPrices, setCostPrices] = useState({})
   const [loading, setLoading] = useState(true)
   const [editingItem, setEditingItem] = useState(null)
   const [addingNew, setAddingNew] = useState(false)
@@ -55,6 +59,8 @@ export default function Stock() {
   const [sortDirection, setSortDirection] = useState('asc')
 
   const { getStock, createStock, updateStock, deleteStock, archiveStock, restoreStock } = useData()
+  const auth = useContext(AuthContext)
+  const isAttendant = auth?.userRole === 'attendant'
 
   // ✅ ADD: Sanitization hook
   // eslint-disable-next-line no-unused-vars
@@ -73,12 +79,52 @@ export default function Stock() {
     } finally {
       setLoading(false)
     }
-  }, [getStock])
+  }, [getStock, isAttendant])
 
   // Load on mount
   useEffect(() => {
     loadStock()
   }, [loadStock])
+
+  // Load protected cost prices for eligible owners only.
+  useEffect(() => {
+    if (isAttendant || auth?.userRole !== 'owner' || !auth?.user) {
+      setCostPrices({})
+      return
+    }
+    let cancelled = false
+    const run = async () => {
+      const eligible = await isOwnerWithAal2()
+      if (cancelled || !eligible) { setCostPrices({}); return }
+      try {
+        const rows = await getStockCostPrices((stock || []).map(s => s.id))
+        if (cancelled) return
+        const map = {}
+        for (const r of rows) map[r.stock_id] = r.cost_price
+        setCostPrices(map)
+      } catch {
+        if (!cancelled) setCostPrices({})
+      }
+    }
+    run()
+    return () => { cancelled = true }
+  }, [stock, isAttendant, auth?.user, auth?.userRole])
+
+  const handleEditCostPrice = async (stockId) => {
+    const current = costPrices[stockId]
+    const input = window.prompt('Enter new cost price (KES):', current !== undefined ? String(current) : '')
+    if (input === null) return
+    if (!auth?.user || auth?.userRole !== 'owner') { toast.error('Not authorized'); return }
+    const eligible = await isOwnerWithAal2()
+    if (!eligible) { toast.error('Not authorized'); return }
+    try {
+      const row = await setStockCostPrice(stockId, input)
+      setCostPrices(prev => ({ ...prev, [stockId]: row.cost_price }))
+      toast.success('Cost price updated')
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update cost price')
+    }
+  }
 
   // Get unique categories
   const categories = [...new Set(stock.map(item => item.category).filter(Boolean))]
@@ -101,7 +147,6 @@ export default function Stock() {
       // ✅ Keep numeric fields as numbers (don't sanitize numbers)
       quantity: formData.quantity,
       selling_price: formData.selling_price,
-      cost_price: formData.cost_price,
       reorder_level: formData.reorder_level,
       // Stock status is controlled only by the explicit archive/restore actions.
       // Do not include it in ordinary edits, which could overwrite a concurrent status change.
@@ -333,6 +378,28 @@ export default function Stock() {
           </div>
         </div>
       </div>
+
+      {/* Owner-only protected cost prices */}
+      {!isAttendant && auth?.userRole === 'owner' && (
+        <div className="card p-4">
+          <h2 className="text-lg font-semibold mb-2">Protected Cost Prices (Owner)</h2>
+          {Object.keys(costPrices).length === 0 ? (
+            <p className="text-sm text-muted-foreground">No protected cost prices loaded or available.</p>
+          ) : (
+            <ul className="space-y-1 text-sm">
+              {stock.map(item => (
+                <li key={item.id} className="flex justify-between items-center gap-2">
+                  <span>{item.product_name}</span>
+                  <span className="flex items-center gap-2">
+                    {costPrices[item.id] !== undefined ? `KES ${Number(costPrices[item.id]).toFixed(2)}` : '—'}
+                    <button type="button" className="text-xs text-primary underline" onClick={() => handleEditCostPrice(item.id)}>Edit</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {/* Stock Stats Overview */}
       <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
@@ -873,8 +940,8 @@ function StockForm({ onSubmit, editingItem, onCancel }) {
         <div className="space-y-1.5">
           <Label htmlFor="cost_price">Cost Price (KES)</Label>
           <Input id="cost_price" type="number" step="0.01" min="0" value={form.cost_price} onChange={(e) => setForm({ ...form, cost_price: e.target.value })} className={`rounded-xl ${errors.cost_price ? 'border-destructive' : ''}`} placeholder="0.00" disabled />
-          {errors.cost_price && <p className="text-xs text-destructive">{errors.cost_price}</p>}
           <p className="text-xs text-muted-foreground">Protected owner cost-price access is pending; existing cost prices are preserved and not overwritten.</p>
+          {errors.cost_price && <p className="text-xs text-destructive">{errors.cost_price}</p>}
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="reorder_level">Reorder Level</Label>

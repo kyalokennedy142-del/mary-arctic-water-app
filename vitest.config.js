@@ -16,11 +16,19 @@ export default defineConfig({
     include: [
       'src/pages/stock/Stock.add-product.test.jsx',
       'src/pages/stock/Stock.add-product.integration.test.jsx',
+      'src/context/AuthContext.test.jsx',
+      'src/components/ProtectedRoute.test.jsx',
+      'src/pages/auth/ForgotPassword.recovery.test.jsx',
+      'src/pages/auth/ResetPassword.recovery.test.jsx',
       'src/pages/auth/signupRouting.test.jsx',
       'src/pages/auth/signupClosure.test.jsx',
+      'src/lib/auth/recoveryRedirect.test.js',
+      'src/lib/supabaseClient.recovery.test.js',
+      'src/lib/supabaseRecoveryPkce.test.js',
       'src/lib/securityLogger.test.jsx',
       'src/lib/rateLimiter.test.js',
-      'src/context/DataContext.stock.test.jsx'
+      'src/context/DataContext.stock.test.jsx',
+      'src/lib/stockCostPrice.test.js'
     ]
   }
 })
