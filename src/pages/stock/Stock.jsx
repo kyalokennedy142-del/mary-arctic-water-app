@@ -59,7 +59,7 @@ export default function Stock() {
   const [sortDirection, setSortDirection] = useState('asc')
 
   const { getStock, createStock, updateStock, deleteStock, archiveStock, restoreStock } = useData()
-  const auth = useContext(AuthContext)
+  const auth = useContext(AuthContext) || null
   const isAttendant = auth?.userRole === 'attendant'
 
   // ✅ ADD: Sanitization hook

@@ -5,23 +5,24 @@ import { supabase } from '@/lib/supabaseClient'
 import { debugAuth, debugAuthError, debugLock, startTiming, endTiming, addTimingEvent } from '@/lib/debug'
 import { toast } from 'sonner'
 
-const AuthContext = createContext(null)
+export const AuthContext = createContext(null)
 
-// 🔒 CORE ROLE LOGIC: These emails are the Owners. Everyone else is an Attendant.
-const OWNER_EMAILS = ['nyamburamary89@gmail.com', 'kyalokennedy142@gmail.com']
+// Only roles explicitly stored in user_profiles are accepted.
+const VALID_ROLES = ['owner', 'attendant']
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
-  const [userRole, setUserRole] = useState('attendant') 
+  const [userRole, setUserRole] = useState(null)
   const [loading, setLoading] = useState(true)
   const [authError, setAuthError] = useState(null)
-  
+
   const authLockRef = useRef(false)
   const roleUpdateInProgressRef = useRef(new Map())
-  const lastAuthEventRef = useRef(null)
+  const authRequestIdRef = useRef(0)
+  const activeUserIdRef = useRef(null)
 
-  // ✅ Get user role. Now accepts userEmail as a fallback!
-  const getUserRole = async (userId, userEmail) => {
+  // Fetch and validate the user role from the database.
+  const getUserRole = async (userId) => {
     if (roleUpdateInProgressRef.current.has(userId)) {
       debugLock('🔒 Role fetch already in progress, returning cached promise', { userId })
       return roleUpdateInProgressRef.current.get(userId)
@@ -29,40 +30,41 @@ export function AuthProvider({ children }) {
 
     startTiming(`getRoleRole-${userId}`)
     addTimingEvent(`getRoleRole-${userId}`, 'role-fetch-start')
-    
+
     const rolePromise = (async () => {
       try {
         const controller = new AbortController()
         const timeoutId = setTimeout(() => controller.abort(), 3000)
-        
+
         try {
           const { data: profile, error } = await supabase
             .from('user_profiles')
             .select('role')
             .eq('id', userId)
+            .abortSignal(controller.signal)
             .single()
-          
+
           clearTimeout(timeoutId)
-          
+
           if (error) {
             debugAuthError(`⚠️ Role fetch query failed: ${error.message}`, { userId })
-            // 🔒 FALLBACK: If DB fails, determine role by email
-            return OWNER_EMAILS.includes(userEmail) ? 'owner' : 'attendant'
+            // Fail closed when the database role lookup fails.
+            return null
           }
-          
+
           addTimingEvent(`getRoleRole-${userId}`, 'role-fetch-complete')
-          // 🔒 FALLBACK: If profile exists but role is missing, determine by email
-          const role = profile?.role || (OWNER_EMAILS.includes(userEmail) ? 'owner' : 'attendant')
+          // Reject missing or invalid database roles.
+          const role = VALID_ROLES.includes(profile?.role) ? profile.role : null
           debugAuth(`✅ User role fetched: ${role}`, { userId })
           return role
         } catch (queryError) {
           clearTimeout(timeoutId)
           debugAuthError(`⚠️ Role fetch aborted/timeout: ${queryError.message}`, { userId })
-          return OWNER_EMAILS.includes(userEmail) ? 'owner' : 'attendant'
+          return null
         }
       } catch (error) {
         debugAuthError(`⚠️ Role fetch failed: ${error.message}`, { userId })
-        return OWNER_EMAILS.includes(userEmail) ? 'owner' : 'attendant'
+        return null
       } finally {
         roleUpdateInProgressRef.current.delete(userId)
         endTiming(`getRoleRole-${userId}`)
@@ -103,53 +105,73 @@ export function AuthProvider({ children }) {
 
     initializeAuth()
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (!isMounted) return
-      
-      const eventKey = `${event}-${session?.user?.id || 'null'}`
-      if (lastAuthEventRef.current === eventKey) {
-        debugAuth(`⏭️ Skipping duplicate auth event: ${event}`)
+
+      if (event === 'SIGNED_OUT' || (event === 'INITIAL_SESSION' && !session?.user)) {
+        debugAuth('📢 User signed out or session cleared')
+        authRequestIdRef.current += 1
+        activeUserIdRef.current = null
+        setUser(null)
+        setUserRole(null)
+        setAuthError(null)
+        setLoading(false)
         return
       }
-      lastAuthEventRef.current = eventKey
-      debugAuth(`📢 Auth state change event: ${event}`)
-      
-      if (event === 'SIGNED_IN' && session?.user) {
-        debugAuth(`✅ User signed in: ${session.user.email}`)
-        
-        // 🔒 REMOVED THE STRICT WHITELIST BLOCK! 
-        // Now, ANYONE can log in. The role is determined by the email.
-        
-        setUser(session.user)
-        setAuthError(null)
-        setLoading(false)  
-        
-        // ✅ Fetch role in BACKGROUND, passing the email as a fallback
-        getUserRole(session.user.id, session.user.email).then(role => {
-          if (isMounted) {
-            setUserRole(role)
-            debugAuth(`✅ Role set for signed-in user: ${role}`)
-          }
-        }).catch(() => {
-          if (isMounted) {
-            setUserRole('attendant') 
-            debugAuth(`✅ Role defaulted to attendant (fetch failed)`) 
-          }
-        })
-      } else if (event === 'SIGNED_OUT' || !session?.user) {
-        debugAuth('📢 User signed out or session cleared')
-        setUser(null)
-        setUserRole('attendant') 
-        setAuthError(null)
-        setLoading(false)  
-      } else {
-        debugAuth('📢 Initial auth state check')
-        setLoading(false)  
+
+      if (!session?.user) {
+        debugAuth(`📢 Auth event without a session user: ${event}`)
+        return
       }
+
+      const sessionUser = session.user
+      if (activeUserIdRef.current === sessionUser.id) {
+        debugAuth(`📢 Auth event for current user: ${event}`)
+        setUser(sessionUser)
+        return
+      }
+
+      debugAuth(`📢 Auth event for a new user: ${event}`)
+
+      const requestId = ++authRequestIdRef.current
+      activeUserIdRef.current = sessionUser.id
+      setUser(sessionUser)
+      setUserRole(null)
+      setAuthError(null)
+      setLoading(true)
+
+      // Defer role verification until after Supabase's synchronous callback returns.
+      void Promise.resolve().then(async () => {
+        if (!isMounted || requestId !== authRequestIdRef.current) return
+
+        try {
+          const role = await getUserRole(sessionUser.id)
+          if (!isMounted || requestId !== authRequestIdRef.current) return
+
+          if (!role) {
+            setUserRole(null)
+            setAuthError('Your account role could not be verified. Contact an owner.')
+          } else {
+            setUserRole(role)
+            setAuthError(null)
+          }
+
+          setLoading(false)
+        } catch (error) {
+          if (!isMounted || requestId !== authRequestIdRef.current) return
+
+          setUserRole(null)
+          setAuthError('Unable to verify your account role. Please try again.')
+          setLoading(false)
+          debugAuthError(`Role verification failed: ${error.message}`, { userId: sessionUser.id })
+        }
+      })
     })
 
     return () => {
       isMounted = false
+      authRequestIdRef.current += 1
+      activeUserIdRef.current = null
       if (subscription?.unsubscribe) {
         subscription.unsubscribe()
       }
