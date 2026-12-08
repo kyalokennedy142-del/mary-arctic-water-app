@@ -24,7 +24,7 @@ import { AuthContext } from "@/context/AuthContext"
 import { useContext } from "react"
 import { toast } from "sonner"
 import { getStockInsertErrorMessage } from '@/lib/stockInsert'
-import { getStockCostPrices, isOwnerWithAal2, setStockCostPrice, validateCostPrice } from '@/lib/stockCostPrice'
+import { getStockCostPrices, isOwnerWithAal2, setStockCostPrice } from '@/lib/stockCostPrice'
 
 // ✅ ADD: Security utilities for sanitization
 import { useSanitize } from '@/hooks/useSanitize'
@@ -34,6 +34,34 @@ const getStockView = (item) => {
   if (item.is_active === true) return 'active'
   if (item.is_active === false) return 'archived'
   return 'review'
+}
+
+const getStockStatus = (quantity) => {
+  if (quantity <= 5) return 'critical'
+  if (quantity <= 10) return 'low'
+  return 'healthy'
+}
+
+const StockBadge = ({ quantity }) => {
+  const status = getStockStatus(quantity)
+  const config = {
+    healthy: { label: 'In Stock', class: 'bg-green-100 text-green-700 border-green-200', icon: '🟢' },
+    low: { label: 'Low Stock', class: 'bg-yellow-100 text-yellow-700 border-yellow-200', icon: '🟡' },
+    critical: { label: 'Critical', class: 'bg-red-100 text-red-700 border-red-200', icon: '🔴' }
+  }
+  const { label, class: className, icon } = config[status]
+  return (
+    <span className={`text-xs px-2 py-1 rounded-full border ${className}`}>
+      {icon} {label} ({quantity})
+    </span>
+  )
+}
+
+const SortIcon = ({ column, sortColumn, sortDirection }) => {
+  if (sortColumn !== column) return <ChevronUp className="w-4 h-4 text-muted-foreground/30" />
+  return sortDirection === 'asc'
+    ? <ChevronUp className="w-4 h-4 text-primary" />
+    : <ChevronDown className="w-4 h-4 text-primary" />
 }
 
 export default function Stock() {
@@ -79,23 +107,29 @@ export default function Stock() {
     } finally {
       setLoading(false)
     }
-  }, [getStock, isAttendant])
+  }, [getStock])
 
   // Load on mount
   useEffect(() => {
-    loadStock()
+    let cancelled = false
+    const run = async () => {
+      if (cancelled) return
+      await loadStock()
+    }
+    run()
+    return () => { cancelled = true }
   }, [loadStock])
 
   // Load protected cost prices for eligible owners only.
   useEffect(() => {
-    if (isAttendant || auth?.userRole !== 'owner' || !auth?.user) {
-      setCostPrices({})
-      return
-    }
     let cancelled = false
     const run = async () => {
+      if (isAttendant || auth?.userRole !== 'owner' || !auth?.user) {
+        if (!cancelled) setCostPrices({})
+        return
+      }
       const eligible = await isOwnerWithAal2()
-      if (cancelled || !eligible) { setCostPrices({}); return }
+      if (cancelled || !eligible) { if (!cancelled) setCostPrices({}); return }
       try {
         const rows = await getStockCostPrices((stock || []).map(s => s.id))
         if (cancelled) return
@@ -129,14 +163,7 @@ export default function Stock() {
   // Get unique categories
   const categories = [...new Set(stock.map(item => item.category).filter(Boolean))]
 
-  // Stock status
-  const getStockStatus = (quantity) => {
-    if (quantity <= 5) return 'critical'
-    if (quantity <= 10) return 'low'
-    return 'healthy'
-  }
-
-  // ✅ UPDATED: Handle form submission with sanitization
+  // Stock stats
   const handleSubmit = useCallback(async (formData) => {
     // ✅ STEP 1: Sanitize text fields only (keep numbers as numbers)
     const sanitizedData = {
@@ -325,30 +352,6 @@ export default function Stock() {
     currency: 'KES',
     minimumFractionDigits: 0
   }).format(amount || 0)
-
-  // Status badge component
-  const StockBadge = ({ quantity }) => {
-    const status = getStockStatus(quantity)
-    const config = {
-      healthy: { label: 'In Stock', class: 'bg-green-100 text-green-700 border-green-200', icon: '🟢' },
-      low: { label: 'Low Stock', class: 'bg-yellow-100 text-yellow-700 border-yellow-200', icon: '🟡' },
-      critical: { label: 'Critical', class: 'bg-red-100 text-red-700 border-red-200', icon: '🔴' }
-    }
-    const { label, class: className, icon } = config[status]
-    return (
-      <span className={`text-xs px-2 py-1 rounded-full border ${className}`}>
-        {icon} {label} ({quantity})
-      </span>
-    )
-  }
-
-  // Sort icon component
-  const SortIcon = ({ column }) => {
-    if (sortColumn !== column) return <ChevronUp className="w-4 h-4 text-muted-foreground/30" />
-    return sortDirection === 'asc' 
-      ? <ChevronUp className="w-4 h-4 text-primary" />
-      : <ChevronDown className="w-4 h-4 text-primary" />
-  }
 
   // Open edit modal
   const openEditModal = useCallback((item) => {
@@ -695,16 +698,16 @@ export default function Stock() {
               <thead>
                 <tr className="border-b border-border/20">
                   <th className="text-left py-3 px-4 font-medium text-muted-foreground cursor-pointer hover:text-primary transition-colors hover-lift-subtle" onClick={() => handleSort('product_name')}>
-                    <div className="flex items-center gap-2">Product<SortIcon column="product_name" /></div>
+                    <div className="flex items-center gap-2">Product<SortIcon column="product_name" sortColumn={sortColumn} sortDirection={sortDirection} /></div>
                   </th>
                   <th className="text-left py-3 px-4 font-medium text-muted-foreground cursor-pointer hover:text-primary transition-colors hover-lift-subtle" onClick={() => handleSort('category')}>
-                    <div className="flex items-center gap-2">Category<SortIcon column="category" /></div>
+                    <div className="flex items-center gap-2">Category<SortIcon column="category" sortColumn={sortColumn} sortDirection={sortDirection} /></div>
                   </th>
                   <th className="text-right py-3 px-4 font-medium text-muted-foreground cursor-pointer hover:text-primary transition-colors hover-lift-subtle" onClick={() => handleSort('quantity')}>
-                    <div className="flex items-center justify-end gap-2">Quantity<SortIcon column="quantity" /></div>
+                    <div className="flex items-center justify-end gap-2">Quantity<SortIcon column="quantity" sortColumn={sortColumn} sortDirection={sortDirection} /></div>
                   </th>
                   <th className="text-right py-3 px-4 font-medium text-muted-foreground cursor-pointer hover:text-primary transition-colors hover-lift-subtle" onClick={() => handleSort('selling_price')}>
-                    <div className="flex items-center justify-end gap-2">Price<SortIcon column="selling_price" /></div>
+                    <div className="flex items-center justify-end gap-2">Price<SortIcon column="selling_price" sortColumn={sortColumn} sortDirection={sortDirection} /></div>
                   </th>
                   <th className="text-center py-3 px-4 font-medium text-muted-foreground">Status</th>
                   <th className="text-right py-3 px-4 font-medium text-muted-foreground">Actions</th>
