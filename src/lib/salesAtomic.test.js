@@ -47,6 +47,47 @@ describe('salesAtomic', () => {
     await expect(recordSaleAtomic(invalidClient, {})).rejects.toThrow(/returned no sale record/)
   })
 
+  it('walk-in sale uses NULL customer relationship and does not create a customer', async () => {
+    const sale = { id: 'sale-walkin', customer_id: null, customer_name: 'Walk-in Customer' }
+    const calls = []
+    const supabase = {
+      rpc: async (...args) => {
+        calls.push(args)
+        return { data: { result: { sale }, replayed: false }, error: null }
+      }
+    }
+    const saleData = {
+      idempotency_key: 'walkin-key',
+      customer_mode: 'walk_in',
+      customer_id: null,
+      stock_id: 'stock-1',
+      quantity: 1,
+      unit_price: 50,
+      sale_date: '2025-01-02T12:00:00.000Z',
+      notes: null
+    }
+
+    expect(await recordSaleAtomic(supabase, saleData)).toEqual(sale)
+    expect(calls[0][1].p_customer_id).toBeNull()
+    expect(calls[0][1].p_customer_mode).toBe('walk_in')
+  })
+
+  it('multiple walk-in sales create separate records without customer insertion', async () => {
+    const sales = []
+    const supabase = {
+      rpc: async (_name, payload) => {
+        const sale = { id: `sale-${sales.length + 1}`, customer_id: null, customer_name: 'Walk-in Customer' }
+        sales.push(sale)
+        return { data: { result: { sale }, replayed: false }, error: null }
+      }
+    }
+    const first = await recordSaleAtomic(supabase, { idempotency_key: 'k1', customer_mode: 'walk_in', customer_id: null, stock_id: 's1', quantity: 1, unit_price: 10, sale_date: '2025-01-01T00:00:00.000Z', notes: null })
+    const second = await recordSaleAtomic(supabase, { idempotency_key: 'k2', customer_mode: 'walk_in', customer_id: null, stock_id: 's1', quantity: 2, unit_price: 10, sale_date: '2025-01-01T00:00:00.000Z', notes: null })
+    expect(first.id).not.toBe(second.id)
+    expect(first.customer_id).toBeNull()
+    expect(second.customer_id).toBeNull()
+  })
+
   it('idempotency keys are reused for the same payload and rotated when it changes', () => {
     const keyRef = { current: null }
     let nextKey = 0
@@ -58,4 +99,6 @@ describe('salesAtomic', () => {
     expect(getSaleIdempotencyKey(keyRef, 'payload-b', createKey)).toBe('key-2')
   })
 })
+
+
 

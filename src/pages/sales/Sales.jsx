@@ -185,8 +185,7 @@ export default function Sales() {
       }
       
       if (saleData.customer_id === 'walkin') {
-        const walkInCustomerId = await createWalkInCustomer()
-        finalSaleData.customer_id = walkInCustomerId
+        finalSaleData.customer_id = null
         finalSaleData.customer_name = 'Walk-in Customer'
       } else if (saleData.customer_id && !finalSaleData.customer_name) {
         const selectedCustomer = customers.find(c => c.id === saleData.customer_id)
