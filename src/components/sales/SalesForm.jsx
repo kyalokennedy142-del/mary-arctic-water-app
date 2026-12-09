@@ -243,11 +243,9 @@ export default function SalesForm({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="walkin">🚶 Walk-in Customer</SelectItem>
-              {customers
-                .filter(c => !/^walk-in customer/i.test(String(c?.name || '').trim()))
-                .map(c => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                ))}
+              {customers.map(c => (
+                <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
           {errors.customer_id && <p className="text-xs text-destructive">{errors.customer_id}</p>}
