@@ -103,15 +103,29 @@ export function DataProvider({ children }) {
   // ============================================
 
   const getCustomers = useCallback(async (includeArchived = false) => {
-    let query = supabase
-      .from('customers')
-      .select('id, name, phone, location, is_archived, created_at')
-      .order('created_at', { ascending: false })
-    
-    if (!includeArchived) query = query.eq('is_archived', false)
-    
-    const { data } = await safeFetch(query, 'Failed to load customers')
-    return data
+    const pageSize = 1000
+    const allCustomers = []
+    let offset = 0
+
+    while (true) {
+      let query = supabase
+        .from('customers')
+        .select('id, name, phone, location, is_archived, created_at')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1)
+
+      if (!includeArchived) query = query.eq('is_archived', false)
+
+      const { data } = await safeFetch(query, 'Failed to load customers', { propagateErrors: true })
+      if (!data || data.length === 0) break
+
+      allCustomers.push(...data)
+      if (data.length < pageSize) break
+      offset += pageSize
+    }
+
+    return allCustomers
   }, [safeFetch])
 
   const createCustomer = useCallback(async (customerData) => {
@@ -428,6 +442,7 @@ export function DataProvider({ children }) {
       
       return { customers: customersData, stock: stockData, sales: salesData }
     } catch (error) {
+      
       debugSupabase(`❌ Error loading all data:`, error)
       setGlobalError(error.message)
       setGlobalLoading(false)
