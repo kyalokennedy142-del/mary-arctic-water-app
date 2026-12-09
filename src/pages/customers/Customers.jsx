@@ -71,7 +71,8 @@ export default function Customers() {
         getCustomers(showArchived),
         getSales()
       ])
-      setCustomers(customersData || [])
+      const walkInPlaceholder = (name) => /^walk-in customer/i.test(String(name || '').trim())
+      setCustomers((customersData || []).filter(customer => !walkInPlaceholder(customer?.name)))
       setAllSales(salesData || [])
     } catch (err) {
       console.error('Failed to load data:', err)
